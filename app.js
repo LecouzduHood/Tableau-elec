@@ -1342,12 +1342,25 @@ function tbQualite(src, cote){ cote = cote || 640;
 // Ce qui ne va pas sur la photo, en mots simples (vide si tout va bien)
 function tbDefauts(q){ if(!q) return [];
   const l = [];
-  if(q.px < 1600) l.push("Photo trop petite : prends-la avec l'appareil photo du téléphone, pas une capture d'écran.");
   if(q.net < 50) l.push("Photo floue : tiens le téléphone immobile et touche l'écran sur le tableau pour faire la mise au point.");
   // (beaucoup de blanc pur = fond blanc d'une photo de catalogue, pas un reflet)
   if(q.reflet > .03 && q.reflet < .4) l.push("Reflets : penche un peu le téléphone ou coupe le flash, les inscriptions brillantes ne se lisent pas.");
   if(q.lum < 55) l.push("Trop sombre : allume la lumière ou la lampe du téléphone.");
   return l; }
+// Taille mini d'une photo lisible (grand côté, en pixels). Mesuré le 03/12/2026 sur un tableau neuf de Yo :
+// 2016 px → 15 appareils, 1440 px → lecture douteuse, 960 px → 1 seul appareil. L'image du viseur (vidéo) est souvent trop petite sur iPhone.
+const TB_PX_MIN = 1600, TB_PX_VISEUR = 2400;
+// Photo trop petite : pas de « Lire quand même », on fait reprendre avec l'appareil photo du téléphone (pleine résolution)
+function tbTropPetit(opt, px){
+  const s = sheet(`<h3>Photo trop petite</h3>
+    <p class="sous">Cette image fait ${px} pixels : le lecteur ne pourra pas lire les calibres et ne trouvera presque rien. Prends la photo avec l'appareil photo du téléphone (pas le viseur, pas une capture d'écran).</p>
+    <div class="row2"><button class="btn sec" data-s="no">Annuler</button><label class="btn fichier"><input type="file" accept="image/*" capture="environment">${ICO.photo} Appareil photo</label></div>`);
+  s.querySelector('[data-s="no"]').onclick = closeSheet;
+  const i = s.querySelector("input[type=file]"); i.onchange = () => { const f = i.files && i.files[0]; if(f) tbScan(f, "Scan du " + fmtDate(Date.now()), {ajout: opt && opt.ajout}); };
+}
+// Appareil photo du téléphone ouvert directement (doit être appelé pendant le toucher de l'utilisateur)
+function tbCamNative(opt){ const i = document.createElement("input"); i.type = "file"; i.accept = "image/*"; i.setAttribute("capture", "environment"); i.hidden = true; document.body.appendChild(i);
+  i.onchange = () => { const f = i.files && i.files[0]; i.remove(); if(f) tbScan(f, "Scan du " + fmtDate(Date.now()), {ajout: opt && opt.ajout}); }; i.click(); }
 function tbViseur(opt){
   const s = sheet(`<h3>Cadre le tableau</h3>
     <div class="viseur"><video playsinline autoplay muted></video><i class="cadre"></i><p class="v-msg">Démarrage de l'appareil photo…</p></div>
@@ -1364,9 +1377,24 @@ function tbViseur(opt){
       s.querySelectorAll("[data-q]").forEach(e => e.classList.toggle("ok", !!etat[e.dataset.q]));
       s.querySelector(".viseur").classList.toggle("pret", etat.net && etat.reflet && etat.lum); }, 450);
   }).catch(() => { msg.textContent = "Appareil photo indisponible : autorise-le dans les réglages, ou utilise « Appareil photo »."; });
-  clic.onclick = () => { if(!vid.videoWidth) return; const c = document.createElement("canvas"); c.width = vid.videoWidth; c.height = vid.videoHeight;
+  // Image vidéo trop petite (souvent le cas sur iPhone) : « Prendre » ouvre l'appareil photo du téléphone, en pleine résolution
+  const photoPossible = () => !!(window.ImageCapture && flux && flux.getVideoTracks()[0]);
+  vid.addEventListener("loadedmetadata", () => { if(!photoPossible() && Math.max(vid.videoWidth, vid.videoHeight) < TB_PX_VISEUR)
+    s.querySelector(".sous").textContent = "Vérifie la netteté, les reflets et la lumière ici, puis touche « Prendre » : l'appareil photo du téléphone s'ouvre pour la photo en pleine qualité (l'image du viseur est trop petite pour être lue)."; });
+  const lance = b => tbScan(b, "Scan du " + fmtDate(Date.now()), {ajout: opt && opt.ajout});
+  const depuisVideo = () => { const c = document.createElement("canvas"); c.width = vid.videoWidth; c.height = vid.videoHeight;
     c.getContext("2d").drawImage(vid, 0, 0); stop();
-    c.toBlob(b => { if(!b){ toast("Photo illisible, réessaie"); return; } tbScan(b, "Scan du " + fmtDate(Date.now()), {ajout: opt && opt.ajout}); }, "image/jpeg", .92); };
+    c.toBlob(b => { if(!b){ toast("Photo illisible, réessaie"); return; } lance(b); }, "image/jpeg", .92); };
+  clic.onclick = () => { if(!vid.videoWidth) return; const grand = Math.max(vid.videoWidth, vid.videoHeight);
+    // 1. le navigateur sait prendre une vraie photo (Android) : pleine résolution du capteur
+    if(photoPossible()){ clic.disabled = true; msg.textContent = "Photo…";
+      new ImageCapture(flux.getVideoTracks()[0]).takePhoto().then(b => { stop(); if(b && b.size) lance(b); else throw 0; })
+        .catch(() => { if(flux && grand >= TB_PX_VISEUR) depuisVideo(); else { stop(); tbTropPetit(opt, grand); } });
+      return; }
+    // 2. l'image du viseur est assez grande : on la prend
+    if(grand >= TB_PX_VISEUR){ depuisVideo(); return; }
+    // 3. sinon (iPhone) : appareil photo du téléphone, ouvert pendant le toucher
+    stop(); closeSheet(); tbCamNative(opt); };
 }
 let tbOcrP = null;
 function tbOcr(){ if(window.TBOCR && TBOCR.analyser) return Promise.resolve(TBOCR);
@@ -1383,6 +1411,8 @@ async function tbScan(file, nom, opt){
   const base = opt.ajout ? tabs.find(x => x.id === opt.ajout) : null; if(opt.ajout && !base){ toast("Tableau introuvable"); return; }
   let grand, q = null; try{ const im = await tbImage(file); q = tbQualite(im); grand = tbToile(im, 3200); }catch(e){ toast("Photo illisible, réessaie"); return; }
   // photo floue, avec reflets, sombre ou trop petite : on prévient avant de lire (tu peux lire quand même)
+  // trop petite : on ne lit pas (le résultat serait faux), on fait reprendre avec l'appareil photo
+  if(q && q.px < TB_PX_MIN){ tbTropPetit(opt, q.px); return; }
   const def = opt.force ? [] : tbDefauts(q);
   if(def.length){ const s = sheet(`<h3>Cette photo risque d'être mal lue</h3><ul class="defauts">${def.map(d => `<li>${esc(d)}</li>`).join("")}</ul>
       <div class="row2"><button class="btn sec" data-s="lire">Lire quand même</button><button class="btn" data-s="re">${ICO.photo} Reprendre</button></div>`);
