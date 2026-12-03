@@ -303,10 +303,10 @@ function decoupe(src, tab){
       const vrais = c.mods.filter(sur);
       // plusieurs disjoncteurs du même calibre dans une seule case : un seul appareil multipolaire (manettes reliées)
       const cals = vrais.map(m => /^d(\d+)$/.exec(m.t)).filter(Boolean);
-      if(vrais.length >= 2 && cals.length === vrais.length && cals.every(x => x[1] === cals[0][1])){
+      // (sur 2 places seulement, ce sont presque toujours deux disjoncteurs dont le joint n'a pas été vu : Yo, 03/12/2026, deux C10 fusionnés)
+      if(vrais.length >= 2 && cals.length === vrais.length && cals.every(x => x[1] === cals[0][1]) && Math.round(n) >= 3){
         const m = vrais[0], cal = +cals[0][1], p = Math.round(n);
-        if(p >= 3){ if(p >= 4 && TETRA.includes(cal)) m.t = "d" + cal + "t"; else { m.t = "autre"; m.lib = "Disj. " + p + "P " + cal + "A"; m.w = p; } }
-        else m.w = 2;
+        if(p >= 4 && TETRA.includes(cal)) m.t = "d" + cal + "t"; else { m.t = "autre"; m.lib = "Disj. " + p + "P " + cal + "A"; m.w = p; }
         c.mods.filter(x => x !== m).forEach(x => retire.add(x)); cadre.set(m, [c.a, c.b]); continue; }
       if(vrais.length >= 2) continue;   // deux appareils différents dans une case : un joint n'a pas été vu, on ne touche à rien
       // un « ? » qui double un appareil lu dans la même case : doublon
@@ -320,7 +320,8 @@ function decoupe(src, tab){
         if(Math.abs((b - a) / U - e) < .5) cadre.set(m, [a, b]); continue; }
       // case plus large : disjoncteur 2 places (1P+N large, 2P), tri / tétra (un seul calibre lu), ou « ? » de grande taille
       const p = Math.round(n * 2) / 2, d1 = /^d(\d+)$/.exec(m.t);
-      if(d1 && p <= 2.5){ m.w = 2; cadre.set(m, [c.a, c.b]); }
+      // (Yo, 03/12/2026 : un C10 passé à 2 places alors qu'un joint n'avait pas été vu → on garde 1 place et on le signale)
+      if(d1 && p <= 2.5){ (m.doute = m.doute || []).push("Place plus large que prévu : disjoncteur 2 places, ou appareil voisin pas vu. À vérifier"); cadre.set(m, [c.a, Math.min(c.b, c.a + U)]); }
       else if(d1 && p <= 4.5){ const cal = +d1[1], q = Math.round(n); if(q >= 4 && TETRA.includes(cal)) m.t = "d" + cal + "t"; else { m.t = "autre"; m.lib = "Disj. " + q + "P " + cal + "A"; m.w = q; } cadre.set(m, [c.a, c.b]); }
       else if(!sur(m) && p <= 4.5){ m.w = Math.max(1, p); cadre.set(m, [c.a, c.b]); } }
     // cases vides entre deux appareils lus : un appareil (ou un obturateur) que la lecture n'a pas vu

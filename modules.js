@@ -59,7 +59,7 @@ function dessine(ty, m, marque, opt){
   const et = !!(opt && opt.etiq); H = et ? H_ETIQ : 92; LY = et ? 59 : 77.5;
   let k = (marque && typeof marque === "object" ? marque : MARQUES[marque]) || MARQUES[MARQUE_DEF];
   if(k.manNoir && m && m.manette === "noir") k = Object.assign({}, k, {man: k.manNoir});   // Schneider : manette blanche (défaut) ou noire
-  const w = Math.max(.5, (m && m.t === "pfus" && +m.w) || ty.w) * U, id = "g" + (++n), cx = w / 2, cle = m && m.t;   // porte-fusible : dessiné sur toutes ses places
+  const w = Math.max(.5, (m && +m.w) || ty.w) * U, id = "g" + (++n), cx = w / 2, cle = m && m.t;   // largeur réelle de l appareil (m.w lu au scan ou porte-fusible) : plus large, même hauteur
   const box = s => `<svg viewBox="0 0 ${w} ${H}" preserveAspectRatio="xMidYMid meet" aria-hidden="true">${s}</svg>`;
   if(cle === "vide") return box(`<rect x=".4" y=".4" width="${w - .8}" height="${H - .8}" rx="1.6" fill="${k.corps[1]}" stroke="${k.bord}" stroke-width=".8"/><rect x="2.5" y="14" width="${w - 5}" height="${H - 28}" rx="1" fill="none" stroke="${k.trait}" stroke-width=".7"/>`);
   let s = corps(w, k, id, !!ty.tri);
