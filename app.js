@@ -814,11 +814,13 @@ function reglagesSheet(){
       <label class="f"><span>E-mail</span><input class="t" id="rgMail" type="email" inputmode="email" value="${esc(reg.mailEnt || "")}" placeholder="contact@…" autocomplete="email"></label></div>
     <div class="f"><span>Apprentissage du scan</span><p class="sous">${pl(apLoad().length, "module appris")} : chaque appareil que tu valides ou corriges après un scan est gardé ici. Le scan s'en sert quand il a un doute.</p>
       <button class="btn sec" data-s="apEnv">Envoyer pour l'apprentissage</button></div>
+    <div class="f" id="rgPrets" hidden><span>Tableaux préparés</span><p class="sous">Tableaux recopiés pour toi d'après une photo. « Ajouter » le met dans ta liste, sans rien changer aux autres.</p><div id="rgPretsL"></div></div>
     <p class="sous">Les tableaux sont enregistrés dans ce téléphone. La lecture des photos se fait aussi dans le téléphone : aucune photo n'est envoyée sans que tu le demandes.</p>
     <p class="sous">MonTableauElec · version aperçu du ${fmtDate(Date.now())}</p>
     <button class="btn" data-s="no">Fermer</button>`);
   s.querySelectorAll("[data-k]").forEach(b => b.onclick = () => { reg.marque = b.dataset.k; regSave(); s.querySelectorAll("[data-k]").forEach(x => x.classList.toggle("on", x === b)); });
   s.querySelector('[data-s="apEnv"]').onclick = apExport;
+  tbPretsListe(s.querySelector("#rgPrets"), s.querySelector("#rgPretsL"));
   const logoMaj = () => { const L = logoLit(); s.querySelector("#rgLogoV").innerHTML = L ? `<img src="${L.d}" alt="Logo">` : `<i>Aucun logo</i>`;
     s.querySelector("#rgLogoT").textContent = L ? "Changer le logo" : "Ajouter un logo"; s.querySelector('[data-s="logoDel"]').hidden = !L; };
   logoMaj();
@@ -830,7 +832,22 @@ function reglagesSheet(){
   s.querySelector('[data-s="no"]').addEventListener("click", () => { if(view.name === "accueil") render(); });
   s.querySelector('[data-s="no"]').onclick = closeSheet;
 }
-// Garde la position de défilement (page et rangées) pendant un nouveau rendu
+// Tableaux préparés (imports/tableaux-prets.json) : chacun s'ajoute comme un nouveau tableau, les autres ne bougent pas
+function tbPretsListe(bloc, l){ fetch("imports/tableaux-prets.json", {cache: "no-store"}).then(r => r.ok ? r.json() : null).then(d => {
+  const L = d && Array.isArray(d.tableaux) ? d.tableaux.filter(x => x && x.cle) : []; if(!L.length || !l.isConnected) return; bloc.hidden = false;
+  const dessine = () => { l.innerHTML = L.map((x, i) => { const deja = tabs.some(t => t.importCle === x.cle);
+    return `<div class="row2" style="align-items:center"><span>${esc(x.nom || x.cle)}</span><button class="btn ${deja ? "sec" : ""}" data-i="${i}">${deja ? "Ajouter encore" : "Ajouter"}</button></div>`; }).join("");
+    l.querySelectorAll("[data-i]").forEach(b => b.onclick = () => tbPretAjoute(L[+b.dataset.i])); };
+  dessine(); }).catch(() => {}); }
+async function tbPretAjoute(x){
+  const t = {id: uid(), kind: "tableau", origine: "import", importCle: x.cle, chantier: "", nom: x.nom || "Tableau", cree: Date.now(), maj: Date.now(), larg: 13, marque: marqueDef(), rangees: []};
+  tbScanApplique(t, {rangees: x.rangees, larg: x.larg, note: x.note}, false);
+  t.rangees.forEach((r, i) => { const n = x.rangees[i] && x.rangees[i].nom; if(n) r.nom = String(n).slice(0, 40); if(!(x.rangees[i] && x.rangees[i].peignes === false)) peignesAuto(r); });
+  t.scan = true;
+  let mini = ""; if(x.photo) try{ const b = await (await fetch(x.photo)).blob(); mini = await new Promise(ok => { const rd = new FileReader(); rd.onload = () => ok(rd.result); rd.onerror = () => ok(""); rd.readAsDataURL(b); });
+    const im = await tbImage(b); t.phr = Math.round(im.height / im.width * 1e4) / 1e4; }catch(e){}
+  tabs.push(t); if(mini) try{ localStorage.setItem(tbPhKey(t.id), mini); }catch(e){}
+  tbSave(t); closeSheet(); go("tableau", {tid: t.id}); toast("Tableau ajouté"); }// Garde la position de défilement (page et rangées) pendant un nouveau rendu
 function garde(f){ const y = window.scrollY, sc = [...document.querySelectorAll(".rg-scroll")].map(x => x.scrollLeft); f(); window.scrollTo(0, y);
   document.querySelectorAll(".rg-scroll").forEach((x, k) => { x.scrollLeft = sc[k] || 0; }); }
 

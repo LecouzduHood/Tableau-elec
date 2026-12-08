@@ -1,5 +1,5 @@
 /* MonTableauElec : cache hors ligne. Ne touche jamais au stockage local (les tableaux restent dans le téléphone). */
-const CACHE = "mte-v49";
+const CACHE = "mte-v51";
 const OCR = "mte-lecteur-v1";   // lecteur de photos (30 Mo) : gardé à part pour ne pas le retélécharger à chaque mise à jour
 const FILES = ["./", "index.html", "app.css", "app.js", "modules.js", "manifest.json", "icon.svg", "jspdf.umd.min.js", "tb-ocr.js", "tb-norme.js", "catalogue.json", "pdfjs/pdf.min.js", "pdfjs/pdf.worker.min.js"];   // modele/ (reconnaissance à l'aspect) : pas encore livré, mis en cache au 1er usage quand il le sera
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });

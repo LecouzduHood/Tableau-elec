@@ -279,7 +279,7 @@ function fusibles(src, tab, boites){
 function decoupe(src, tab){
   if(!tab || !tab.rangees) return tab; const W = src.width, H = src.height; let touche = 0;
   const sur = m => m.t && !(m.t === "autre" && (m.lib || "?") === "?");
-  for(const r of tab.rangees){ const ms = r.mods.filter(m => m.z); if(ms.length < 3) continue;
+  for(const r of tab.rangees){ const ms = r.mods.filter(m => m.z); if(ms.length < 3 || r.places) continue;
     const Y0 = Math.min(...ms.map(m => (m.z[1] + .25 * m.z[3]) * H)), Y1 = Math.max(...ms.map(m => (m.z[1] + .75 * m.z[3]) * H));
     const X0 = Math.max(0, Math.min(...ms.map(m => m.z[0] * W))), X1 = Math.min(W, Math.max(...ms.map(m => (m.z[0] + m.z[2]) * W)));
     if(Y1 - Y0 < 8 || X1 - X0 < 20) continue;
@@ -304,7 +304,7 @@ function decoupe(src, tab){
       // plusieurs disjoncteurs du même calibre dans une seule case : un seul appareil multipolaire (manettes reliées)
       const cals = vrais.map(m => /^d(\d+)$/.exec(m.t)).filter(Boolean);
       // (sur 2 places seulement, ce sont presque toujours deux disjoncteurs dont le joint n'a pas été vu : Yo, 03/12/2026, deux C10 fusionnés)
-      if(vrais.length >= 2 && cals.length === vrais.length && cals.every(x => x[1] === cals[0][1]) && Math.round(n) >= 3){
+      if(vrais.length >= 2 && cals.length === vrais.length && cals.every(x => x[1] === cals[0][1]) && Math.round(n) >= 3 && vrais.length < Math.round(n)){
         const m = vrais[0], cal = +cals[0][1], p = Math.round(n);
         if(p >= 4 && TETRA.includes(cal)) m.t = "d" + cal + "t"; else { m.t = "autre"; m.lib = "Disj. " + p + "P " + cal + "A"; m.w = p; }
         c.mods.filter(x => x !== m).forEach(x => retire.add(x)); cadre.set(m, [c.a, c.b]); continue; }
@@ -341,6 +341,301 @@ function decoupe(src, tab){
     touche++; }
   if(touche) tab.decoupe = touche;
   return tab;
+}
+/* ---- Rangées trouvées à l'image (Yo, 08/12/2026 : armoire métal à 6 rangées, 2 seulement trouvées par le texte) ----
+   Une rangée d'appareils, c'est une bande où des joints verticaux se répètent tous les modules (≈ 18 mm), même si rien n'y est lisible.
+   La largeur d'un module U vient des rangées déjà lues. On mesure, pour chaque hauteur de la photo, combien le profil des joints
+   se répète au pas U ; les bandes nettement périodiques qui ne sont pas déjà des rangées sont des rangées candidates.
+   Elles sont ensuite relues agrandies : une bande sans aucun texte d'appareil (calibre, I ON, marque…) est écartée
+   (les bandeaux d'étiquettes, eux aussi rayés au pas du module, n'ont que de l'écriture à la main). */
+const medv = l => { l = l.filter(v => isFinite(v)).sort((a, b) => a - b); return l.length ? l[l.length >> 1] : NaN; };
+function moduleU(src, tab){
+  const W = src.width, l = [];
+  for(const r of tab.rangees || []) for(const m of r.mods) if(m.z && m.z.length === 6 && !(m.t === "autre" && (m.lib || "?") === "?")) l.push(m.z[5] * W / LARGD(m));
+  return l.length >= 3 ? medv(l) : NaN;
+}
+function carteJoints(src, U){
+  const K = Math.min(1, 12 / U), w = Math.max(16, Math.round(src.width * K)), h = Math.max(16, Math.round(src.height * K));
+  const c = toile(w, h), x = c.getContext("2d", {willReadFrequently: true}); x.imageSmoothingQuality = "high"; x.drawImage(src, 0, 0, w, h);
+  const d = x.getImageData(0, 0, w, h).data, g = new Float32Array(w * h); c.width = c.height = 1;
+  for(let i = 0, j = 0; i < d.length; i += 4, j++) g[j] = .3 * d[i] + .59 * d[i + 1] + .11 * d[i + 2];
+  const gx = new Float32Array(w * h), hist = new Uint32Array(256);
+  for(let y = 0; y < h; y++) for(let i = 1; i < w - 1; i++){ const v = Math.abs(g[y * w + i + 1] - g[y * w + i - 1]); gx[y * w + i] = v; hist[Math.min(255, v | 0)]++; }
+  let n = 0, thr = 0; const tot = h * (w - 2); for(; thr < 255; thr++){ n += hist[thr]; if(n >= .85 * tot) break; }
+  // bord vertical qui dure : au moins 9 pixels « bord » sur 13 dans la colonne (±1 px de côté)
+  const E = new Uint8Array(w * h); for(let i = 0; i < w * h; i++) E[i] = gx[i] > thr ? 1 : 0;
+  const C = new Uint16Array((h + 1) * w);   // cumul par colonne de E élargi à ±1 px
+  for(let i = 0; i < w; i++) for(let y = 0; y < h; y++){ const e = E[y * w + i] | (i ? E[y * w + i - 1] : 0) | (i < w - 1 ? E[y * w + i + 1] : 0); C[(y + 1) * w + i] = C[y * w + i] + e; }
+  const CV = new Uint16Array((h + 1) * w);
+  for(let i = 0; i < w; i++) for(let y = 0; y < h; y++){ const a = Math.max(0, y - 6), b = Math.min(h, y + 7), v = C[b * w + i] - C[a * w + i] >= 9 && E[y * w + i] ? 1 : 0; CV[(y + 1) * w + i] = CV[y * w + i] + v; }
+  return {K, w, h, g, CV, u: U * K};
+}
+// profil des joints d'une bande (hauteur yc ± b, en pixels réduits)
+function profilBande(J, yc, b){ const {w, h, CV} = J, a = Math.max(0, Math.round(yc - b)), z = Math.min(h, Math.round(yc + b)), p = new Float32Array(w), n = Math.max(1, z - a);
+  const i0 = J.xa || 0, i1 = J.xb || w; for(let i = i0; i < i1; i++) p[i] = (CV[z * w + i] - CV[a * w + i]) / n; return p; }
+function periodique(p, u){ let best = 0; const w = p.length;
+  for(let L = Math.max(2, Math.round(.85 * u)); L <= Math.round(1.15 * u); L++){ let s = 0; for(let i = 0; i + L < w; i++) s += p[i] * p[i + L]; if(s > best) best = s; }
+  return best; }
+// joints nets d'un profil : maxima locaux (fenêtre 0,35 module), deux trop proches → le plus fort (comme decoupe)
+function picsProfil(prof, U){
+  const moy = prof.reduce((s, v) => s + v, 0) / prof.length, et = Math.sqrt(prof.reduce((s, v) => s + (v - moy) ** 2, 0) / prof.length), seuil = moy + .8 * et;
+  const win = Math.max(2, Math.round(.35 * U)); let pics = [];
+  for(let i = 1; i < prof.length - 1; i++){ if(prof[i] < seuil) continue; let mx = true; for(let j = Math.max(0, i - win); j <= Math.min(prof.length - 1, i + win); j++) if(prof[j] > prof[i]){ mx = false; break; } if(mx) pics.push(i); }
+  pics = pics.filter((p, i) => !(i && p - pics[i - 1] < 2));
+  for(let i = pics.length - 1; i > 0; i--) if(pics[i] - pics[i - 1] < .45 * U){ if(prof[pics[i]] > prof[pics[i - 1]]) pics.splice(i - 1, 1); else pics.splice(i, 1); }
+  return pics;
+}
+// la plus longue chaîne de joints espacés de 0,55 à 4,5 modules ; « un » = nombre de cases d'un module
+function chaine(pics, u){ let best = null, cur = pics.length ? [pics[0]] : [];
+  const ferme = () => { if(cur.length >= 3){ const un = cur.slice(1).filter((x, i) => Math.abs((x - cur[i]) / u - 1) < .25).length; if(!best || un > best.un) best = {pts: cur.slice(), un}; } };
+  for(let i = 1; i < pics.length; i++){ const g = (pics[i] - pics[i - 1]) / u; if(g >= .55 && g <= 4.5) cur.push(pics[i]); else { ferme(); cur = [pics[i]]; } }
+  ferme(); return best; }
+function rangeesImage(src, tab, opt){
+  opt = opt || {}; const W = src.width, H = src.height, U = opt.U || moduleU(src, tab); if(!(U > 8)) return [];
+  const J = carteJoints(src, U), u = J.u, b = Math.max(3, Math.round(.9 * u));
+  // largeur utile : autour des rangées déjà lues (pas les câbles à côté de l'armoire)
+  const mz = (tab.rangees || []).flatMap(r => r.mods.filter(m => m.z && m.z.length === 6 && !(m.t === "autre" && (m.lib || "?") === "?")));
+  if(mz.length){ J.xa = Math.max(0, Math.round((Math.min(...mz.map(m => m.z[4])) * W - 8 * U) * J.K)); J.xb = Math.min(J.w, Math.round((Math.max(...mz.map(m => m.z[4] + m.z[5])) * W + 8 * U) * J.K)); }
+  // pour chaque hauteur : la chaîne de joints réguliers la plus longue
+  const un = new Float32Array(J.h), ch = [];
+  for(let y = b; y < J.h - b; y += 2){ const c = chaine(picsProfil(profilBande(J, y, b), u), u); un[y] = un[y + 1] = c ? c.un : 0; ch[y] = ch[y + 1] = c; }
+  // rangées déjà trouvées (au moins 3 appareils reconnus) : leur hauteur est prise
+  const conn = (tab.rangees || []).map(r => r.mods.filter(m => m.z && m.z.length === 6 && !(m.t === "autre" && (m.lib || "?") === "?"))).filter(ms => ms.length >= 3)
+    .map(ms => [Math.min(...ms.map(m => m.z[1] * H * J.K)) - .5 * u, Math.max(...ms.map(m => (m.z[1] + m.z[3]) * H * J.K)) + .5 * u]);
+  if(opt.trace){ opt.trace.push({conn, u, K: J.K}); for(let y = 0; y < J.h; y += 4) opt.trace.push([Math.round(y / J.K), un[y]]); }
+  // suites de hauteurs avec au moins 4 cases d'un module (trous de moins d'un module tolérés) ; dans chaque suite, la meilleure hauteur
+  const out = [], min = opt.min || 4; let y = 0;
+  while(y < J.h){ if(un[y] < min){ y++; continue; } let z = y, trou = 0;
+    while(z + 1 < J.h && (un[z + 1] >= min || trou < u)){ z++; trou = un[z] >= min ? 0 : trou + 1; }
+    z -= trou; const ya = y, yb = z; y = z + 1;
+    if(conn.some(([c0, c1]) => yb > c0 - .5 * u && ya < c1 + .5 * u)) continue;
+    let yy = ya; for(let k = ya; k <= yb; k++) if(un[k] > un[yy]) yy = k;
+    // plusieurs hauteurs au maximum : le milieu
+    const tops = []; for(let k = ya; k <= yb; k++) if(un[k] === un[yy]) tops.push(k); yy = tops[tops.length >> 1];
+    const best = ch[yy]; if(!best) continue;
+    out.push({yc: yy / J.K, ya: ya / J.K, yb: yb / J.K, U, x0: best.pts[0] / J.K, x1: best.pts[best.pts.length - 1] / J.K, joints: best.pts.map(x => x / J.K), un: best.un}); }
+  // largeur à relire : toute la largeur occupée par les rangées (les appareils d'une rangée ne sont pas tous vus par les joints)
+  const xs = out.map(o => [o.x0, o.x1]).concat((tab.rangees || []).flatMap(r => r.mods.filter(m => m.z && m.z.length === 6).map(m => [m.z[4] * W, (m.z[4] + m.z[5]) * W])));
+  const lx0 = Math.min(...xs.map(v => v[0])), lx1 = Math.max(...xs.map(v => v[1]));
+  out.forEach(o => { o.lx0 = Math.max(0, lx0 - 3 * U); o.lx1 = Math.min(W, lx1 + 3 * U); });
+  return out;
+}
+// Haut et bas de la photo, au-dessus de la première rangée et sous la dernière : sur une armoire à plusieurs rangées,
+// une rangée courte (2 différentiels de tête, appareils posés seuls) n'a pas assez de joints pour être vue : on y relit des bandes agrandies.
+function bandesBords(src, tab, U){
+  const W = src.width, H = src.height, rg = (tab.rangees || []).map(r => r.mods.filter(m => m.z && m.z.length === 6)).filter(ms => ms.length >= 2);
+  if(rg.length < 2 || !(U > 8)) return [];
+  const all = rg.flat(), y0 = Math.min(...all.map(m => m.z[1])) * H, y1 = Math.max(...all.map(m => m.z[1] + m.z[3])) * H;
+  const lx0 = Math.max(0, Math.min(...all.map(m => m.z[4])) * W - 3 * U), lx1 = Math.min(W, Math.max(...all.map(m => m.z[4] + m.z[5])) * W + 3 * U), out = [];
+  for(let y = y0 - 2.4 * U; y - 2.6 * U > -2 * U; y -= 4.6 * U) out.push({yc: y, U, lx0, lx1, bord: 1});
+  for(let y = y1 + 2.4 * U; y + 2.6 * U < H + 2 * U; y += 4.6 * U) out.push({yc: y, U, lx0, lx1, bord: 1});
+  return out;
+}
+// Relit une bande agrandie (un module ≈ 230 px) : toutes les inscriptions, pour que TBOCR.tableau en refasse une rangée
+async function lireBande(src, r, opt, deja){
+  const W = src.width, H = src.height, U = r.U, x0 = r.lx0 ?? Math.max(0, r.x0 - 1.5 * U), x1 = r.lx1 ?? Math.min(W, r.x1 + 1.5 * U), dh = r.bord ? 3.3 : 2.6, y0 = Math.max(0, r.yc - dh * U), y1 = Math.min(H, r.yc + dh * U);   // (bande du bord : plus haute, la rangée peut y être décalée)
+  const k = Math.max(1, Math.min(5, 230 / U)), pw = 1400, n = Math.max(1, Math.ceil((x1 - x0) * k / pw)), nouv = [];
+  for(let j = 0; j < n; j++){ if(opt && opt.stop && opt.stop()) throw ARRET();
+    const cx0 = x0 + j * (x1 - x0) / n - (j ? U : 0), cw = (x1 - x0) / n + (j ? U : 0) + (j < n - 1 ? U : 0), ch = y1 - y0;
+    const c = toile(Math.round(cw * k), Math.round(ch * k)), x = c.getContext("2d", {willReadFrequently: true}); x.imageSmoothingQuality = "high";
+    x.drawImage(src, cx0, y0, cw, ch, 0, 0, c.width, c.height);
+    const bs = await detecter(c, Math.max(c.width, c.height), {score: .55}); c.width = c.height = 1; await pause();
+    for(const b of bs){ b.cx = cx0 + b.cx / k; b.cy = y0 + b.cy / k; b.w /= k; b.h /= k;
+      // déjà lu (sur la photo entière ou une bande voisine) : centre dans la boîte de l'autre, ou l'inverse
+      const dans = (p, q) => Math.abs(p.cx - q.cx) < .65 * Math.max(q.w, q.h, 6) && Math.abs(p.cy - q.cy) < .65 * Math.max(Math.min(q.w, q.h), 6);
+      if(Math.max(b.w, b.h) > 3 * U || Math.min(b.w, b.h) < 2 || nouv.concat(deja || []).some(o => dans(b, o) || dans(o, b))) continue;
+      const q = await lire(src, b); if(!q.t || q.c < .5) continue; if(q.tour) b.a += b.a > 0 ? -Math.PI : Math.PI;
+      // bandes du haut et du bas : seulement ce qui dit un appareil (les étiquettes à la main y feraient de fausses rangées)
+      if(r.bord && !(window.TBOCR && window.TBOCR.classe && window.TBOCR.classe(q.t).app)) continue;
+      nouv.push({cx: b.cx, cy: b.cy, w: b.w, h: b.h, a: b.a, s: b.s, t: q.t, c: q.c, bande: 1}); } }
+  return nouv;
+}
+/* ---- Chaque rangée refaite case par case (Yo, 08/12/2026 : tableau de référence, rendu « quasi parfait » attendu) ----
+   La face des appareils est repérée par la ligne des calibres (C16…) et des « I ON ». Sur cette face, les joints donnent
+   les cases ; chaque case reçoit les inscriptions lues dedans (calibre, intensité, 30 mA, type, I ON, marque).
+   Une case sans inscription est relue seule, agrandie. Une case lisse (aucun bord dedans) est une place vide (obturateur). */
+function texture(src, x0, y0, x1, y1){
+  const w = Math.max(4, Math.round(Math.min(60, x1 - x0))), h = Math.max(4, Math.round(w * (y1 - y0) / Math.max(1, x1 - x0)));
+  const c = toile(w, h), x = c.getContext("2d", {willReadFrequently: true}); x.drawImage(src, x0, y0, x1 - x0, y1 - y0, 0, 0, w, h);
+  const d = x.getImageData(0, 0, w, h).data; c.width = c.height = 1; let n = 0, s = 0, m = 0;
+  const g = i => .3 * d[i] + .59 * d[i + 1] + .11 * d[i + 2];
+  for(let y = 1; y < h - 1; y++) for(let i = 1; i < w - 1; i++){ const p = (y * w + i) * 4; m += g(p); const v = Math.abs(g(p + 4) - g(p - 4)) + Math.abs(g(p + 4 * w) - g(p - 4 * w)); if(v > 40) s++; n++; }
+  return {bords: n ? s / n : 0, lum: n ? m / n : 0};
+}
+// deux calibres collés par la lecture (« C16c16 », « C20C16 ») : le premier
+function calColle(t){ const N = String(t || "").toUpperCase().replace(/[^A-Z0-9]/g, ""); if(N.length > 8) return 0;
+  const m = /^[A-Z]?([BCD])(\d{1,2})[BCD]\d{1,2}$/.exec(N); return m && [2, 6, 10, 16, 20, 25, 32, 40, 50, 63].includes(+m[2]) ? +m[2] : 0; }
+function moduleDeCase(lu, w){
+  const cal = lu.cal, amp = lu.amp, ma = lu.ma, ty = lu.type;
+  // intensité seule, ni 40 ni 63 A, sans 30 mA ni calibre : contacteur (heures creuses, 25 A…)
+  if(amp && !ma && !cal && ![40, 63].includes(amp)) return {t: "cont", doute: ["Contacteur " + amp + " A ? (aucun « 30 mA » lu)"]};
+  if(amp && (ma || w >= 1.75) && [40, 63].includes(amp) && ma !== 300){ const t = ty || "ac"; return ["ac", "a"].includes(t) || (t === "f" && amp === 40) ? {t: "id" + amp + t} : {t: "autre", lib: "ID " + amp + "A", w: 2}; }
+  if(amp && (ma || w >= 1.75)) return {t: "autre", lib: "ID " + amp + "A" + (ma ? " " + ma + "mA" : ""), w: Math.max(2, w)};
+  if(ma && cal) return ma === 30 && (cal === 16 || cal === 20) ? {t: "dd" + cal} : {t: "autre", lib: "DD " + cal + "A " + ma + "mA", w: Math.max(2, w)};
+  if(cal && w >= 2.75) return w >= 3.75 && TETRA.includes(cal) ? {t: "d" + cal + "t"} : {t: "autre", lib: "Disj. " + Math.round(w) + "P " + cal + "A", w: Math.round(w)};
+  if(cal) return [2, 10, 16, 20, 25, 32, 40].includes(cal) ? (w >= 1.75 ? {t: "d" + cal, w: 2} : {t: "d" + cal}) : {t: "autre", lib: "Disj. " + cal + "A", w: Math.max(1, w)};
+  if(amp && ![40, 63].includes(amp)) return {t: "cont", w: Math.max(1, w), doute: ["Contacteur " + amp + " A ? (aucun « 30 mA » lu)"]};
+  if(amp) return {t: "sect", a: amp};
+  // 2 places, une manette « I ON », aucun calibre : différentiel de tête dont l'étiquette est illisible
+  if(lu.levier && w >= 1.75 && w <= 2.5) return {t: "autre", lib: "Inter. diff.", w: 2, doute: ["Différentiel probable (2 places, aucun calibre lu) : intensité et type à vérifier"]};
+  return null;
+}
+async function lireCase(src, x0, y0, x1, y1, U){
+  const k = Math.max(1, Math.min(6, 230 / U)), c = toile(Math.round((x1 - x0) * k), Math.round((y1 - y0) * k)), x = c.getContext("2d", {willReadFrequently: true});
+  x.imageSmoothingQuality = "high"; x.drawImage(src, x0, y0, x1 - x0, y1 - y0, 0, 0, c.width, c.height);
+  const bs = await detecter(c, Math.max(c.width, c.height), {score: .5}); c.width = c.height = 1; const out = [];
+  for(const b of bs){ b.cx = x0 + b.cx / k; b.cy = y0 + b.cy / k; b.w /= k; b.h /= k; if(Math.min(b.w, b.h) < 2) continue;
+    const q = await lire(src, b); if(q.t && q.c >= .5) out.push({cx: b.cx, cy: b.cy, w: b.w, h: b.h, a: b.a, s: b.s, t: q.t, c: q.c, cas: 1}); }
+  return out;
+}
+async function relitCases(src, tab, boites, opt){
+  opt = opt || {}; const T = window.TBOCR || {}, W = src.width, H = src.height, U = moduleU(src, tab);
+  if(!(U > 8) || !T.classe || !tab || !tab.rangees) return {tab, nouv: []};
+  const K = boites.concat(opt.orph || []).map(b => ({b, k: T.classe(b.t || "")})), r4 = v => Math.round(v * 1e4) / 1e4, nouv = [];
+  const sur = m => m.t && !(m.t === "autre" && (m.lib || "?") === "?");
+  let refaites = 0; const debuts = [];
+  // rangée courte jamais assemblée (2 différentiels de tête, appareils posés seuls) : des « I ON », intensités ou 30 mA lus
+  // hors de toute rangée, alignés → rangée à essayer case par case
+  const zr = tab.rangees.map(r => r.mods.filter(m => m.z && m.z.length === 6)).filter(ms => ms.length).map(ms => [Math.min(...ms.map(m => m.z[1])) * H - U, Math.max(...ms.map(m => m.z[1] + m.z[3])) * H + U]);
+  const seuls = K.filter(x => (x.k.levier || x.k.amp || x.k.ma) && !zr.some(([a, b]) => x.b.cy > a && x.b.cy < b)).sort((p, q) => p.b.cy - q.b.cy), groupes = [];
+  for(const x of seuls){ const g = groupes.find(g => Math.abs(g.y - x.b.cy) < 1.5 * U); if(g){ g.l.push(x); g.y = medv(g.l.map(v => v.b.cy)); } else groupes.push({y: x.b.cy, l: [x]}); }
+  const pseudos = groupes.filter(g => g.l.some(x => x.k.levier) && g.l.length >= 1).map(g => ({mods: [], _pseudo: {x0: Math.min(...g.l.map(x => x.b.cx)) - 3 * U, x1: Math.max(...g.l.map(x => x.b.cx)) + 3 * U, y0: Math.min(...g.l.map(x => x.b.cy)) - 2 * U, y1: Math.max(...g.l.map(x => x.b.cy)) + 2 * U}}));
+  if(opt.trace) opt.trace.push(`cases : ${pseudos.length} rangée(s) à essayer hors du texte`);
+  const aFaire = tab.rangees.concat(pseudos), gardees = [];
+  for(let ri = 0; ri < aFaire.length; ri++){ const r = aFaire[ri], ps = r._pseudo;
+    if(opt.stop && opt.stop()) throw ARRET();
+    const ms = r.mods.filter(m => m.z && m.z.length === 6); if(ms.length < 2 && !ps) continue;
+    const mx0 = ps ? ps.x0 : Math.min(...ms.map(m => m.z[4])) * W, mx1 = ps ? ps.x1 : Math.max(...ms.map(m => m.z[4] + m.z[5])) * W, my0 = ps ? ps.y0 : Math.min(...ms.map(m => m.z[1])) * H, my1 = ps ? ps.y1 : Math.max(...ms.map(m => m.z[1] + m.z[3])) * H;
+    const dans = x => x.b.cx > mx0 - 3 * U && x.b.cx < mx1 + 3 * U && x.b.cy > my0 - U && x.b.cy < my1 + U;
+    const cals = K.filter(x => (x.k.cal || calColle(x.b.t)) && dans(x)).map(x => x.b.cy), ons = K.filter(x => x.k.levier && dans(x)).map(x => x.b.cy), mqs = K.filter(x => x.k.marque && dans(x)).map(x => x.b.cy);
+    if(opt.trace) opt.trace.push(`cases rangée ${ri} : ${cals.length} calibres, ${ons.length} leviers, ${mqs.length} marques`);
+    if(cals.length + ons.length < (ps ? 1 : 3) && mqs.length < 3) continue;
+    // bas de la face : sous la ligne des calibres (ou sous les « I ON », ou 2,7 modules sous les logos)
+    const yb = cals.length >= 3 ? medv(cals) + .4 * U : ons.length >= 3 || (ps && ons.length) ? medv(ons) + 1.2 * U : cals.length + ons.length >= 3 ? medv(cals.concat(ons)) + .8 * U : medv(mqs) + 2.7 * U, yh = yb - 2.7 * U;
+    const X0 = Math.max(0, mx0 - 12 * U), X1 = Math.min(W, mx1 + 12 * U);
+    const {prof, k} = joints(src, X0, yh + .6 * U, X1, yb - .7 * U), u = U * k;
+    const pics = picsProfil(prof, u); let ch = chaine(pics, u);
+    // rangée courte sans joints nets (ombre, photo floue) : un appareil par « I ON » lu, sa largeur = l'écart avec le suivant
+    if(ps){
+      const l = await lireCase(src, Math.max(0, mx0 - 4 * U), yh, Math.min(W, mx1 + 8 * U), yb + .2 * U, U); nouv.push(...l); K.push(...l.map(b => ({b, k: T.classe(b.t || "")})));
+      const lv = l.concat(K.filter(x => x.k.levier && x.b.cy > yh && x.b.cy < yb + .3 * U && x.b.cx > mx0 - 4 * U && x.b.cx < mx1 + 8 * U).map(x => x.b)).filter(b => T.classe(b.t || "").levier).sort((p, q) => p.cx - q.cx)
+        .filter((b, i, a) => !i || b.cx - a[i - 1].cx > .6 * U);
+      if(opt.trace) opt.trace.push(`cases rangée ${ri} : ${lv.length} « I ON » lus (sans joints)`);
+      if(!lv.length) continue;
+      const ec = lv.slice(1).map((b, i) => b.cx - lv[i].cx), e0 = ec.length ? Math.min(...ec) : 2 * U, wl = Math.max(1, Math.round(e0 / U));
+      const pts = [lv[0].cx - wl * U / 2]; lv.forEach((b, i) => pts.push(i < lv.length - 1 && ec[i] < (wl + .6) * U ? (b.cx + lv[i + 1].cx) / 2 : b.cx + wl * U / 2));
+      ch = {pts: pts.map(x => (x - X0) * k), un: 0, leviers: true}; }
+    if(!ch || (ch.un < 2 && !(ps && ch.pts.length >= 2))) continue;
+    // la chaîne doit couvrir les appareils déjà lus
+    const px = v => (v - X0) * k, xa = ch.pts[0], xz = ch.pts[ch.pts.length - 1];
+    const lus = ms.filter(sur), couverts = lus.filter(m => { const c = px((m.z[4] + m.z[5] / 2) * W); return c > xa && c < xz; });
+    if(opt.trace) opt.trace.push(`cases rangée ${ri} : chaîne ${ch.pts.length - 1} cases, couverts ${couverts.length}/${lus.length}`);
+    if(lus.length && couverts.length < .7 * lus.length) continue;
+    let cases = []; for(let i = 1; i < ch.pts.length; i++) cases.push({a: ch.pts[i - 1] / k + X0, b: ch.pts[i] / k + X0});
+    // appareils déjà reconnus hors de la chaîne (joint pas vu au bout) : gardés avec leur place lue avant
+    for(const m of lus){ const a = m.z[4] * W, b = (m.z[4] + m.z[5]) * W, cx = (a + b) / 2;
+      if(cases.some(c => cx > c.a && cx < c.b) || cases.some(c => Math.min(b, c.b) - Math.max(a, c.a) > .5 * (b - a))) continue;
+      cases.push({a: Math.max(a, ...cases.filter(c => c.b <= cx).map(c => c.b)), b: Math.min(b, ...cases.filter(c => c.a >= cx).map(c => c.a))}); }
+    cases.sort((p, q) => p.a - q.a);
+    const lit = l => { const o = {}; for(const x of l){ const q = x.k || T.classe(x.t || x.b.t || "");
+      if(q.cal && !o.cal) o.cal = q.cal; if(!o.cal && !q.cal){ const v = calColle((x.b || x).t); if(v) o.cal = v; } if(q.amp && !o.amp) o.amp = q.amp; if(q.ma && !o.ma) o.ma = q.ma; if(q.type && !o.type) o.type = q.type;
+      if(q.levier) o.levier = true; if(q.marque) o.marque = true; if(q.ref) o.ref = true; if(q.fus) o.fus = true; } return o; };
+    const ancienDe = c => ms.filter(m => { const cx = (m.z[4] + m.z[5] / 2) * W; return cx > c.a && cx < c.b; });
+    const preuve = c => c.o.cal || c.o.amp || c.o.ma || c.o.levier || c.o.marque || c.o.ref || c.o.fus || c.anc.some(sur);
+    const remplit = async (c, relire) => { c.w = Math.round((c.b - c.a) / U * 2) / 2; c.anc = ancienDe(c);
+      c.o = lit(K.filter(x => x.b.cx > c.a && x.b.cx < c.b && x.b.cy > yh - .3 * U && x.b.cy < yb + .3 * U));
+      if(relire && !c.o.cal && !c.o.amp && !c.o.ma){ const l = (await lireCase(src, c.a - .8 * U, yh, c.b + .8 * U, yb + .3 * U, U)).filter(b => b.cx > c.a - .1 * U && b.cx < c.b + .1 * U); nouv.push(...l); c.l = l; Object.assign(c.o, lit(l.map(b => ({b, k: T.classe(b.t)}))), c.o); }
+      c.tx = texture(src, c.a + .15 * (c.b - c.a), yh + .3 * U, c.b - .15 * (c.b - c.a), yb - .3 * U); };
+    for(const c of cases) await remplit(c, false);
+    // différentiel coupé en deux par son bouton test : deux cases d'un module, intensité ou 30 mA lus dans l'une, aucun calibre
+    const fusionne = async (i) => { const c = {a: cases[i].a, b: cases[i + 1].b}; await remplit(c, true); cases.splice(i, 2, c); };
+    for(let i = 0; i < cases.length - 1; i++){ const p = cases[i], q = cases[i + 1];
+      if(p.w <= 1.25 && q.w <= 1.25 && !p.o.cal && !q.o.cal && (p.o.amp || p.o.ma || p.o.type || q.o.amp || q.o.ma || q.o.type)) await fusionne(i); }
+    // appareil de tête jamais lu (différentiel de 2 places en début de rangée) : les deux cases avant le premier appareil lu, relues ensemble
+    let f0 = cases.findIndex(preuve);
+    if(f0 >= 2 && cases[f0 - 1].w <= 1.25 && cases[f0 - 2].w <= 1.25 && cases[f0 - 1].tx.bords >= .06){ await fusionne(f0 - 2); f0 = cases.findIndex(preuve); }
+    // différentiel de tête juste avant la chaîne (son joint de gauche n'a pas été vu) : 2 modules à gauche relus
+    if(f0 === 0 && cases.length && !/^(id|dd)/.test((moduleDeCase(cases[0].o, cases[0].w) || {}).t || "") && !(cases[0].o.amp || cases[0].o.ma)){
+      const c = {a: Math.max(0, cases[0].a - 2 * U), b: cases[0].a}; await remplit(c, true); if((c.o.amp || c.o.ma) && !c.o.cal) cases.unshift(c); }
+    // les autres cases vides de texte sont relues une à une
+    for(const c of cases) if(!preuve(c) && c.tx.bords >= .06 && !c.l) await remplit(c, true);
+    // case avec seulement le logo (calibre pas lu), ou calibre douteux (« K2 » lu C2 au lieu de C32) : relue agrandie
+    for(const c of cases){ if(c.l || c.w > 1.25 || c.tx.bords < .06) continue; const dou = c.o.cal && c.o.cal <= 3;
+      if((c.o.cal && !dou) || c.o.amp || c.o.ma || c.o.ref || c.o.fus) continue;
+      // (lecture plus large que la case : le texte d'un module étroit se lit mal seul ; on ne garde que ce qui tombe dans la case)
+      const av = c.o.cal; delete c.o.cal; const l = (await lireCase(src, c.a - .8 * U, yh, c.b + .8 * U, yb + .3 * U, U)).filter(b => b.cx > c.a - .1 * U && b.cx < c.b + .1 * U); nouv.push(...l); c.l = l;
+      const o2 = lit(l.map(b => ({b, k: T.classe(b.t)}))); if(o2.cal) c.o.cal = o2.cal; else if(av){ c.o.cal = av; c.dou = av; }
+      ["amp", "ma", "type", "levier", "ref"].forEach(k => { if(o2[k] && !c.o[k]) c.o[k] = o2[k]; }); }
+    // case de 2 modules qui ne porte qu'un appareil d'un module (joint du milieu pas vu) : coupée en deux, l'autre moitié relue
+    const u1 = medv(cases.filter(c => c.w >= .75 && c.w <= 1.25).map(c => c.b - c.a)) || U;
+    for(let i = 0; i < cases.length; i++){ const c = cases[i]; if(c.w < 1.75 || c.w > 2.25 || cases.filter(x => x.w <= 1.25).length < 4) continue;
+      if(c.o.ma || /^(id|dd)/.test((moduleDeCase(c.o, c.w) || {}).t || "")) continue;
+      const tx = K.filter(x => x.b.cx > c.a && x.b.cx < c.b && x.b.cy > yh - .3 * U && x.b.cy < yb + .3 * U && (x.k.cal || x.k.amp || x.k.levier)).map(x => x.b.cx)
+        .concat((c.l || []).filter(b => { const q = T.classe(b.t || ""); return q.cal || q.amp || q.levier; }).map(b => b.cx));
+      const mi = (c.a + c.b) / 2; if(!tx.length || !(tx.every(x => x < mi - .15 * u1) || tx.every(x => x > mi + .15 * u1))) continue;
+      const p = {a: c.a, b: mi}, q = {a: mi, b: c.b}; await remplit(p, false); await remplit(q, false);
+      for(const h of [p, q]) if(!(h.o.cal || h.o.amp) && h.tx.bords >= .06) await remplit(h, true);
+      cases.splice(i, 1, p, q); i++; }
+    // case de 2½ à 4 modules dans une rangée de modules simples (joints pas vus) : coupée en modules, gardée si au moins 2 calibres y sont lus
+    for(let i = 0; i < cases.length; i++){ const c = cases[i], n = Math.round((c.b - c.a) / u1);
+      if(n < 2 || (c.b - c.a) / u1 > 4.4 || ((c.b - c.a) / u1 < 2.25 && n === 2) || cases.filter(x => x.w <= 1.25).length < 4) continue;
+      if(c.o.ma || /^(id|dd)/.test((moduleDeCase(c.o, c.w) || {}).t || "")) continue;
+      const ss = []; for(let j = 0; j < n; j++){ const s = {a: c.a + j * (c.b - c.a) / n, b: c.a + (j + 1) * (c.b - c.a) / n}; await remplit(s, false); if(!(s.o.cal || s.o.amp) && s.tx.bords >= .06) await remplit(s, true); ss.push(s); }
+      if(ss.filter(s => s.o.cal || s.o.amp).length < 2) continue;
+      cases.splice(i, 1, ...ss); i += n - 1; }
+    // appareils après le dernier joint vu : case par case vers la droite tant qu'un calibre est lu
+    for(let n = 0; n < 6 && cases.length; n++){ const z = cases[cases.length - 1], c = {a: z.b, b: z.b + u1}; if(c.b > W) break; await remplit(c, false);
+      if(c.tx.bords < .06) break; if(!(c.o.cal || c.o.amp)) await remplit(c, true); if(!(c.o.cal || c.o.amp)) break; cases.push(c); }
+    // hors des appareils : à gauche rien (bord du plastron), à droite seulement les places vides (obturateurs)
+    f0 = cases.findIndex(preuve);
+    // différentiel de tête illisible : les rangées du dessus commencent par un différentiel, 2 modules plus à gauche (même plastron)
+    if(f0 >= 0 && debuts.length >= 2 && debuts.every(d => d.id) && !/^(id|dd)/.test((moduleDeCase(cases[f0].o, cases[f0].w) || {}).t || "")){
+      const [d1, d2] = debuts.slice(-2), att = d2.a + (d2.a - d1.a) / Math.max(1, d2.y - d1.y) * (yb - d2.y);
+      // des appareils d'un module manquent aussi entre le différentiel et la chaîne : relus un par un vers la gauche
+      for(let n = 0; n < 4 && cases[f0].a - att > 2.6 * u1 && cases[f0].a - att < 7 * u1; n++){ const c = {a: cases[f0].a - u1, b: cases[f0].a}; await remplit(c, true);
+        if(c.tx.bords < .06 || c.o.amp || c.o.ma) break; cases.splice(f0, 0, c); }
+      if(cases[f0].a - att > 1.5 * u1 && cases[f0].a - att < 2.6 * u1){ const c = {a: cases[f0].a - 2 * u1, b: cases[f0].a}; await remplit(c, true);
+        if(c.tx.bords >= .06 && !c.o.cal){ c.id = true; cases.splice(f0, 0, c); } } }
+    let f1 = cases.length - 1; while(f1 >= 0 && !preuve(cases[f1])) f1--;
+    if(f0 < 0) continue;
+    let fin1 = f1; while(fin1 + 1 < cases.length && !preuve(cases[fin1 + 1]) && cases[fin1 + 1].tx.bords < .06) fin1++;
+    cases = cases.slice(f0, fin1 + 1);
+    if(opt.trace) opt.trace.push(`cases rangée ${ri} détail : ` + cases.map(c => `[${Math.round(c.a)}-${Math.round(c.b)} w${c.w} ${Object.keys(c.o).map(k => k + (c.o[k] === true ? "" : c.o[k])).join(",")} b${c.tx.bords.toFixed(2)}]`).join(" "));
+    const mods = []; let nLus = 0, nVides = 0;
+    for(const c of cases){ const o = c.o, w = c.w, ancien = c.anc;
+      let m; const garde = ancien.find(sur), neuf = moduleDeCase(o, w) || (c.id ? {t: "autre", lib: "Inter. diff.", w: 2, doute: ["Différentiel de tête probable (aligné sur les rangées du dessus) : intensité et type à vérifier"]} : null);
+      // (un différentiel déjà reconnu ne devient pas un interrupteur ou un contacteur parce que sa case est mal coupée)
+      if(garde && (!neuf || neuf.t === garde.t || (garde.ref && garde.t !== "autre") || (/^(id|dd)/.test(garde.t) && /^(sect|cont|autre|d\d+)$/.test(neuf.t)))) m = garde;
+      else if(neuf){ m = Object.assign({nom: ""}, neuf); if(garde){ m.nom = garde.nom || ""; if(garde.marque){ m.marque = garde.marque; m.mqSrc = garde.mqSrc; } } }
+      else if(!preuve(c) && c.tx.bords < .06){ nVides++; continue; }   // obturateur : place vide
+      else { m = ancien[0] && !sur(ancien[0]) ? ancien[0] : {t: "autre", lib: "?", nom: ""}; m.t = "autre"; m.lib = "?"; m.w = Math.max(1, w); m.doute = ["Appareil vu mais pas reconnu"]; }
+      if(!m.nom){ const n = ancien.find(a => a.nom); if(n) m.nom = n.nom; }
+      if(c.dou) m.doute = (m.doute || []).concat(`Calibre ${c.dou}A lu une seule fois (C32 mal lu ?) : à vérifier`);
+      if(sur(m)) nLus++;
+      const zy0 = Math.max(0, yh - .4 * U), zy1 = Math.min(H, yb + .3 * U), mg = 1.1 * U;
+      m.z = [r4(Math.max(0, c.a - mg) / W), r4(zy0 / H), r4((Math.min(W, c.b + mg) - Math.max(0, c.a - mg)) / W), r4((zy1 - zy0) / H), r4(c.a / W), r4((c.b - c.a) / W)];
+      if(w >= 1.75 && m.t === "autre" && !m.w) m.w = w;
+      m._a = c.a; m._w = w; mods.push(m); }
+    // bout de case (½ ou 1½ module) collé à un différentiel et rien lu dedans : morceau du différentiel mal coupé, pas un appareil
+    for(let i = mods.length - 1; i >= 0; i--){ const m = mods[i]; if(!(m.t === "autre" && m.lib === "?" && m._w % 1)) continue;
+      if([mods[i - 1], mods[i + 1]].some(v => v && /^(id|dd)/.test(v.t))) mods.splice(i, 1); }
+    mods.forEach(m => delete m._w);
+    // on garde la nouvelle rangée seulement si elle reconnaît au moins autant d'appareils
+    if(opt.trace) opt.trace.push(`cases rangée ${ri} : lus avant ${lus.length}, après ${nLus}, ${mods.length} appareils, ${nVides} vides : ` + mods.map(m => m.t === "autre" ? m.lib : m.t).join(" "));
+    if(nLus < lus.length - Math.max(1, Math.floor(.1 * lus.length)) || !mods.length || mods.length < .8 * ms.length || (ps && !nLus)) continue;
+    // aucun appareil déjà reconnu ne doit disparaître (case mal coupée qui avale un voisin) ; un seul toléré si la relecture en apporte 3 de plus
+    const perdus = lus.map(m => m.t).filter((t, i, a) => mods.filter(m => m.t === t).length < a.filter(x => x === t).length).filter((t, i, a) => a.indexOf(t) === i)
+      .reduce((s, t) => s + lus.filter(m => m.t === t).length - mods.filter(m => m.t === t).length, 0);
+    if(opt.trace && perdus) opt.trace.push(`cases rangée ${ri} : ${perdus} appareil(s) reconnu(s) perdu(s)`);
+    if(perdus > (nLus >= lus.length + 3 ? 1 : 0)) continue;
+    const a0 = mods[0]._a; let fin = 0;   // positions avec la largeur d'un module mesurée sur cette rangée (perspective)
+    for(const m of mods){ m.p = Math.max(fin, Math.round((m._a - a0) / u1)); fin = m.p + LARGD(m); delete m._a; }
+    r.mods = mods; r.places = Math.max(fin, Math.round((cases[cases.length - 1].b - cases[0].a) / u1));
+    if(!ps) debuts.push({a: a0, y: yb, id: /^(id|dd)/.test(mods[0].t) || mods[0].lib === "Inter. diff."}); r.vides = nVides; refaites++; if(ps){ delete r._pseudo; r._y = yb; gardees.push(r); } }
+  // rangées ajoutées, rangées dans l'ordre de la photo (de haut en bas)
+  if(gardees.length){ const yr = r => r._y ?? medv(r.mods.filter(m => m.z).map(m => (m.z[1] + m.z[3]) * H)); tab.rangees = tab.rangees.concat(gardees).sort((a, b) => yr(a) - yr(b)); tab.rangees.forEach(r => delete r._y); tab.ajoutees = gardees.length; }
+  if(refaites) tab.cases = refaites;
+  return {tab, nouv};
 }
 /* ---- Reconnaissance à l'aspect : petit modèle entraîné sur les photos de modules (famille, marque, signature) ---- */
 const MOD = {pret: null};
@@ -393,7 +688,8 @@ async function grosPlan(src, tab, boites, dit, opt){
         if(Math.max(b.w, b.h) > 1.6 * pas || Math.min(b.w, b.h) < 2 || deja(b, true) || nouv.some(o => Math.abs(o.cx - b.cx) < b.h && Math.abs(o.cy - b.cy) < b.h)) continue;
         const r = await lire(src, b); if(opt.trace) opt.trace.push(r.t + "@" + r.c.toFixed(2) + " " + Math.round(b.cx) + "," + Math.round(b.cy) + " h" + Math.round(Math.min(b.w, b.h))); if(!r.t || r.c < .6) continue; const kl = T.classe(r.t), N = r.t.toUpperCase().replace(/\s+/g, "");
         // (calibres et intensités relus en gros plan : pas ajoutés, ils feraient des appareils en double)
-        if((kl.ref || kl.type) && !kl.cal && !kl.amp && N.length >= 4){ if(r.tour) b.a += b.a > 0 ? -Math.PI : Math.PI; nouv.push({cx: b.cx, cy: b.cy, w: b.w, h: b.h, a: b.a, s: b.s, t: r.t, c: r.c, gp: 1}); } } } }
+        // (08/12/2026 : l'intensité et la sensibilité d'un différentiel de tête aussi, « 40A 30mA » trop petit sur la photo entière)
+        if(((kl.ref || kl.type) && !kl.cal && !kl.amp && N.length >= 4) || ((kl.amp || kl.ma) && !kl.cal)){ if(r.tour) b.a += b.a > 0 ? -Math.PI : Math.PI; nouv.push({cx: b.cx, cy: b.cy, w: b.w, h: b.h, a: b.a, s: b.s, t: r.t, c: r.c, gp: 1}); } } } }
   return nouv;
 }
 async function scanner(src, suivi, opt){
@@ -405,19 +701,45 @@ async function scanner(src, suivi, opt){
     const r2 = await analyser(src, (p, e) => dit(.55 + .3 * p, e === "texte" ? "relit" : e), Object.assign({}, opt, {cote2: 2 * (opt.cote2 || 2560), zoomMax: 6}));
     const tab2 = T.tableau(r2.boites, src.width, src.height);
     if(reconnus(tab2) > reconnus(tab)){ tab = tab2; boites = r2.boites; tab.relu = true; } }
+  // Rangées trouvées à l'image (joints réguliers) mais pas par le texte : relues agrandies (Yo, 08/12/2026)
+  const orph = [];
+  if(!opt.sansBandes && tab.rangees && tab.rangees.length) try{
+    const bandes = rangeesImage(src, tab);
+    if(tab.rangees.length + bandes.length >= 3) bandes.push(...bandesBords(src, tab, moduleU(src, tab)));
+    // deux rangées à la même hauteur = la même rangée lue deux fois : refusé
+    const U0 = moduleU(src, tab), H0 = src.height, yc = r => { const l = r.mods.filter(m => m.z && m.z.length === 6 && !(m.t === "autre" && (m.lib || "?") === "?")).map(m => (m.z[1] + m.z[3] / 2) * H0); return l.length >= 2 ? medv(l) : NaN; };
+    const doublon = t => { const ys = t.rangees.map(yc).filter(isFinite).sort((a, b) => a - b); return ys.some((y, i) => i && y - ys[i - 1] < 2.5 * U0); };
+    const pleines = t => t.rangees.map(yc).filter(isFinite).length;
+    // bande par bande : gardée seulement si elle apporte une rangée de plus, sans doublon
+    let n = 0; const bordRefus = [];
+    for(let i = 0; i < bandes.length; i++){ dit(.8 + .05 * i / bandes.length, "rangees");
+      const plus = await lireBande(src, bandes[i], opt, boites); if(!plus.length) continue;
+      const tab2 = T.tableau(boites.concat(plus), src.width, src.height);
+      if(opt.trace) opt.trace.push(`cases bande ${Math.round(bandes[i].yc)}${bandes[i].bord ? " bord" : ""} : ${plus.map(b => b.t).join(" ")} → reconnus ${reconnus(tab)}→${reconnus(tab2)} pleines ${pleines(tab)}→${pleines(tab2)} doublon ${doublon(tab2)}`);
+      if(reconnus(tab2) > reconnus(tab) && pleines(tab2) > pleines(tab) && !doublon(tab2)){ tab = Object.assign(tab2, {relu: tab.relu}); boites = boites.concat(plus); n++; }
+      else { orph.push(...plus.filter(b => T.classe(b.t || "").app)); if(bandes[i].bord) bordRefus.push(...plus); } }   // gardés pour la lecture case par case (rangée courte)
+    // rangée à cheval sur deux bandes du bord (logos dans l'une, calibres dans l'autre) : les deux ensemble
+    if(bordRefus.length >= 4){ const tab2 = T.tableau(boites.concat(bordRefus), src.width, src.height);
+      if(opt.trace) opt.trace.push(`cases bandes du bord ensemble → reconnus ${reconnus(tab)}→${reconnus(tab2)} pleines ${pleines(tab)}→${pleines(tab2)} doublon ${doublon(tab2)}`);
+      if(reconnus(tab2) > reconnus(tab) && pleines(tab2) > pleines(tab) && !doublon(tab2)){ tab = Object.assign(tab2, {relu: tab.relu}); boites = boites.concat(bordRefus); n++;
+        const s = new Set(bordRefus); for(let i = orph.length - 1; i >= 0; i--) if(s.has(orph[i])) orph.splice(i, 1); } }
+    if(n) tab.bandes = n;
+  }catch(e){ if(e && e.code === "cancelled") throw e; }
   // Gros plan sur chaque rangée : références et « Type A » (le type du différentiel n'est plus à deviner)
   if(!opt.sansGrosPlan && tab.rangees && tab.rangees.length){
     const plus = await grosPlan(src, tab, boites, p => dit(.85 + .14 * p, "detail"), opt);
     if(plus.length){ const tab2 = T.tableau(boites.concat(plus), src.width, src.height);
       const nb = t => t.rangees.reduce((s, r) => s + r.mods.length, 0);
       if(reconnus(tab2) >= reconnus(tab) && nb(tab2) <= nb(tab) + 1){ tab = Object.assign(tab2, {relu: tab.relu}); boites = boites.concat(plus); tab.grosPlan = plus.length; } } }
+  // chaque rangée refaite case par case (joints sur la face + lecture de chaque case)
+  if(!opt.sansCases) try{ const rc = await relitCases(src, tab, boites, Object.assign({}, opt, {orph})); boites = boites.concat(rc.nouv); }catch(e){ if(e && e.code === "cancelled") throw e; }
   if(!opt.sansDecoupe) try{ decoupe(src, tab); }catch(e){}
   try{ fusibles(src, tab, boites); }catch(e){}   // porte-fusibles (texte gG / aM / 10x38, et leurs voisins)
   try{ ouvert(src, tab, boites); }catch(e){ tab.ouvert = false; }   // tableau ouvert vu sur la photo (fils, bornes)
   couleurs(src, tab); dit(1, "fin");
   return {tab, boites};
 }
-window.TBOCR = {charger, detecter, lire, lireBoite, analyser, scanner, grosPlan, toile, couleurs, decoupe, ouvert, fusibles, chargerModele, aspect, aspectZone, etat: S};
+window.TBOCR = {charger, detecter, lire, lireBoite, analyser, scanner, grosPlan, toile, couleurs, decoupe, ouvert, fusibles, rangeesImage, bandesBords, lireBande, moduleU, relitCases, chargerModele, aspect, aspectZone, etat: S};
 })();
 /* Du texte lu sur la photo (boîtes avec position) vers un tableau : rangées, modules, calibres, noms de circuits.
    Principe : les calibres imprimés sur les disjoncteurs (C10, C16, C20…) servent de repères. Ils sont alignés
@@ -454,7 +776,9 @@ const CAL_RARE = [1, 3, 4, 8, 13, 80, 100, 125];
 function classe(t){
   const N = t.toUpperCase().replace(/\s+/g, ""), o = {};
   // courbes B, C, D (habitat) et Z, K, MA (tertiaire) ; « MA63 » = courbe MA, 63 A
-  let m = /^(?:DM|OM|0M|DT40|DT4O)?[.\-]?(MA|[BCDZK])(\d{1,3})(.*)$/.exec(N);
+  // 2e chiffre lu comme une lettre : « C1G » = C16, « C2O » = C20, « C3Z » = C32 (petits calibres mal lus, Yo 08/12/2026)
+  const N1 = /^[BCD][123][GOQDZ]$/.test(N) ? N.slice(0, 2) + {G: "6", O: "0", Q: "0", D: "0", Z: "2"}[N[2]] : N;
+  let m = /^(?:DM|OM|0M|DT40|DT4O)?[.\-]?(MA|[BCDZK])(\d{1,3})(.*)$/.exec(N1);
   if(m){ const d = m[2], reste = m[3]; let v = 0, rare = false;
     if(d.length >= 2 && CAL.includes(+d.slice(0, 2))) v = +d.slice(0, 2); else if(d.length === 1 && CAL.includes(+d)) v = +d;
     else if(CAL_RARE.includes(+d)){ v = +d; rare = true; } else if(d.length === 3 && CAL_RARE.includes(+d.slice(0, 2))){ v = +d.slice(0, 2); rare = true; }
@@ -463,8 +787,9 @@ function classe(t){
   if(/(^|[^0-9])(30|300|10|500)MA/.test(N)) o.ma = +/(30|300|10|500)MA/.exec(N)[1] === 300 && !/(^|[^0-9])300MA/.test(N) ? 30 : +/(300|30|10|500)MA/.exec(N)[1];
   else if(/0[.,]0?30?A|[△Δ]N0[.,]03|[AΔ△]N[O0D][.,]?[O0D]3A|^[O0][O0D]3A$/.test(N)) o.ma = 30;
   else if(/0[.,]3A|[AΔ△]N[O0D][.,]?3A/.test(N)) o.ma = 300;
-  const RA = /^(\d{2,3})A(?![A-Z])|^(\d{2,3})A\d{2,3}MA?/;
-  m = RA.exec(N);
+  // (« 40AA », « 40AC » : intensité suivie du type ; « B3A » : 83A, un 6 lu comme un 8 puis un B — Yo, 08/12/2026)
+  const RA = /^(\d{2,3})A(?![BD-Z])|^(\d{2,3})A\d{2,3}MA?/;
+  m = RA.exec(N.replace(/^B(\d)A/, "8$1A"));
   // « In 63A », « I63A », « In=63A » : le symbole In lu comme un I ou un 1 (« 163A » n'existe pas)
   if(!(m && AMP.includes(+(m[1] || m[2])))){ const n2 = RA.exec(N.replace(/^[I1L]N?[=:]?/, "")); if(n2 && AMP.includes(+(n2[1] || n2[2])) && /^[I1L]/.test(N)) m = n2; }
   if(m && AMP.includes(+(m[1] || m[2]))) o.amp = +(m[1] || m[2]);
