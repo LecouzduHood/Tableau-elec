@@ -696,8 +696,7 @@ async function relitCases(src, tab, boites, opt){
   const pl = tab.rangees.map(r => r._pl).filter(v => v > 0), occ = Math.max(0, ...tab.rangees.map(r => r.places || 0));
   let mes = 0, voix = 0; for(const v of pl){ const n = pl.filter(x => Math.abs(x - v) <= 1).length; if(n > voix || (n === voix && v > mes)){ voix = n; mes = v; } }
   if(voix >= 2 && mes >= occ && mes <= 26){ tab.places = mes; tab.rangees.forEach(r => { if(r.places) r.places = mes; });
-    tab.larg = Math.max(tab.larg || 0, [13, 18, 24].find(n => n >= mes) || 24);
-    if(![13, 18, 24].includes(mes)) tab.note = ((tab.note || "") + " " + mes + " places mesurées par rangée.").trim(); }
+    tab.larg = Math.max(tab.larg || 0, [13, 18, 24].find(n => n >= mes) || 24); }
   tab.rangees.forEach(r => delete r._pl);
   return {tab, nouv};
 }

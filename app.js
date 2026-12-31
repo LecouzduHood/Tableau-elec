@@ -1322,7 +1322,10 @@ function tbScanApplique(t, res, ajout){
       let p = Math.round(+x.p * 2); if(!(p >= fin)) p = fin; if(fin + tbW2(m) > 48) return; m.p = Math.min(p, 48 - tbW2(m)); fin = m.p + tbW2(m); r.mods.push(m); });
     maxFin = Math.max(maxFin, fin); t.rangees.push(r); });
   const dit = [13, 18, 24].includes(+res.larg) ? +res.larg : 13;
-  t.larg = Math.max(ajout ? t.larg : 0, dit, [13, 18, 24].find(n => n * 2 >= maxFin) || 24);
+  // nombre de places mesuré sur la photo (caches vides comptés) : pris tel quel, même hors 13/18/24 (taille « sur mesure »)
+  const mes = Math.round(+res.places);
+  if(mes >= 4 && mes <= 40 && mes * 2 >= maxFin) t.larg = Math.max(ajout ? t.larg : 0, mes);
+  else t.larg = Math.max(ajout ? t.larg : 0, dit, [13, 18, 24].find(n => n * 2 >= maxFin) || 24);
   if(!ajout){ t.note = String(res.note || "").trim().slice(0, 300); const mq = tbMarqueScan(t); if(mq) t.marque = mq; }
   if(typeof res.ouvert === "boolean"){ if(!ajout) t.ouvert = res.ouvert; else if(res.ouvert) t.ouvert = true; }   // tableau ouvert vu sur la photo (fils, bornes) : sections de câble vérifiées
   tbNorm(t);
